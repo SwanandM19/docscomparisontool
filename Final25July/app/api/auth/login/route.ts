@@ -41,13 +41,21 @@ export const POST = withErrorHandling(async (req: Request) => {
     });
   }
 
-  // [ADMIN-APPROVAL] Delete this block to retire the feature. Admins are
-  // exempt as a safety net — there must always be at least one account that
-  // can log in to approve everyone else.
+  // Accounts an admin has disabled can't sign in. Admins are exempt as a
+  // safety net so the workspace can never be locked out.
   if (!user.approved && user.role !== "admin") {
-    throw ApiError.forbidden("Your account is awaiting admin approval before you can sign in.");
+    throw ApiError.forbidden("Your account has been disabled. Contact your administrator.");
   }
-  // [ADMIN-APPROVAL] End of block.
+
+  user.lastLoginAt = new Date();
+  await user.save();
+  await logAudit({
+    action: "User Login",
+    documentName: user.email,
+    user: user.email,
+    status: "completed",
+    details: "Signed in.",
+  });
 
   const sessionUser: SessionUser = {
     id: user._id.toString(),

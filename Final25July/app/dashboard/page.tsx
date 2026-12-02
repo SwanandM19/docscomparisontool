@@ -16,8 +16,7 @@ import AIWorkspace from "@/components/dashboard/ai-workspace";
 import HistoryAudits from "@/components/dashboard/history-audits";
 import ToleranceSettings from "@/components/dashboard/tolerance-settings";
 import UserProfile from "@/components/dashboard/user-profile";
-// [ADMIN-APPROVAL] Remove this import + its "approvals" entries below to retire the feature.
-import UserApprovals from "@/components/dashboard/user-approvals";
+import AdminUsers from "@/components/dashboard/admin-users";
 
 interface PageConfig {
   id: string;
@@ -82,12 +81,11 @@ const pages: Record<string, PageConfig> = {
       { label: "User Profile" },
     ],
   },
-  // [ADMIN-APPROVAL] Remove this entry to retire the feature.
   approvals: {
     id: "approvals",
     breadcrumbs: [
       { label: "DocIntel", href: "/dashboard" },
-      { label: "User Approvals" },
+      { label: "Admin Only" },
     ],
   },
 };
@@ -201,9 +199,8 @@ export default function DashboardPage() {
         return <ToleranceSettings />;
       case "profile":
         return <UserProfile />;
-      // [ADMIN-APPROVAL] Remove this case to retire the feature.
       case "approvals":
-        return <UserApprovals />;
+        return <AdminUsers />;
       default:
         return (
           <HistoryAudits

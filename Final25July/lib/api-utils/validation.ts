@@ -261,3 +261,20 @@ export const historyQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.enum(["Matched", "Partial", "Failed"]).optional(),
 });
+
+// ── Admin user management ──
+export const adminCreateUserSchema = z.object({
+  name: signupRequestSchema.shape.name,
+  email: signupRequestSchema.shape.email,
+  password: passwordSchema,
+  role: z.enum(["admin", "user"]).default("user"),
+});
+
+export const adminUpdateUserSchema = z
+  .object({
+    name: signupRequestSchema.shape.name.optional(),
+    role: z.enum(["admin", "user"]).optional(),
+    active: z.boolean().optional(),
+    newPassword: passwordSchema.optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, "Nothing to update");

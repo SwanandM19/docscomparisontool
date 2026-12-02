@@ -26,16 +26,19 @@ export const POST = withErrorHandling(async (req: Request) => {
   const isDesignatedAdmin = isDesignatedAdminEmail(body.email);
   const grantsAdmin = isFirstUser || isDesignatedAdmin;
 
+  // [SEAT-LIMIT] Licensing ceiling on total active accounts.
+  const seatLimit = Number(process.env.MAX_APPROVED_USERS ?? Infinity);
+  if ((await UserModel.countDocuments({ approved: true })) >= seatLimit) {
+    throw ApiError.conflict("Seat limit reached. Contact your administrator.");
+  }
+
   const passwordHash = await hashPassword(body.password);
   const user = await UserModel.create({
     email: body.email.toLowerCase(),
     passwordHash,
     name: body.name,
     role: grantsAdmin ? "admin" : "user",
-    // [ADMIN-APPROVAL] The bootstrap admin (and the ADMIN_EMAIL-designated
-    // admin) auto-approve; every other signup starts pending. Remove this
-    // line (and the field default becomes moot) to retire the feature.
-    approved: grantsAdmin,
+    approved: true,
   });
 
   await logAudit({
@@ -45,21 +48,6 @@ export const POST = withErrorHandling(async (req: Request) => {
     status: "completed",
     details: `New ${user.role} account registered.`,
   });
-
-  // [ADMIN-APPROVAL] Start of block — delete down to the matching end-marker
-  // to retire the feature, then restore the plain "issue a session"
-  // behavior below (uncomment it).
-  if (!user.approved) {
-    await logAudit({
-      action: "Account Pending Approval",
-      documentName: user.email,
-      user: user.email,
-      status: "pending",
-      details: "New account is awaiting admin approval before it can sign in.",
-    });
-    return apiSuccess({ pendingApproval: true }, 201);
-  }
-  // [ADMIN-APPROVAL] End of block.
 
   const sessionUser: SessionUser = {
     id: user._id.toString(),

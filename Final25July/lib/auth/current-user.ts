@@ -24,8 +24,10 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
   if (!session) return null;
 
   await connectToDatabase();
-  const user = await UserModel.findById(session.id, { role: 1 }).lean();
+  const user = await UserModel.findById(session.id, { role: 1, approved: 1 }).lean();
   if (!user) return null;
+  // Admin-disabled accounts lose access immediately, even with a live cookie.
+  if (user.role !== "admin" && user.approved === false) return null;
 
   return { ...session, role: user.role === "admin" ? "admin" : "user" };
 }

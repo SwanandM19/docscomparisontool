@@ -1,4 +1,4 @@
-import { GoogleGenerativeAI, type Part, HarmCategory, HarmBlockThreshold } from "@google/generative-ai";
+import { GoogleGenerativeAI, type Part, HarmCategory, HarmBlockThreshold, type ResponseSchema } from "@google/generative-ai";
 import { ApiError } from "@/lib/api-utils/errors";
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
@@ -17,6 +17,8 @@ const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
  * key before assuming any specific model name still resolves.
  */
 export const GEMINI_MODEL_LITE = process.env.GEMINI_MODEL_LITE || "gemini-3.1-flash-lite";
+/** Used when the requested model stays overloaded after retries. */
+const GEMINI_MODEL_FALLBACK = process.env.GEMINI_MODEL_FALLBACK || GEMINI_MODEL_LITE;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_RETRIES = 2;
 
@@ -67,6 +69,11 @@ function isRateLimitError(msg: string): boolean {
   return /spending cap|quota|RESOURCE_EXHAUSTED|\b429\b|rate limit|exceeded/i.test(msg);
 }
 
+/** True when Google reports the model itself as temporarily overloaded. */
+function isOverloadedError(msg: string): boolean {
+  return /\b503\b|Service Unavailable|overloaded|high demand/i.test(msg);
+}
+
 /**
  * Classifies a genuinely non-retryable failure (bad key, no model access,
  * safety filter) so it can be surfaced immediately instead of burning
@@ -115,7 +122,8 @@ async function withRetries<T>(fn: () => Promise<T>, retries = MAX_RETRIES): Prom
 
       const isLastAttempt = attempt === retries;
       if (isLastAttempt) break;
-      const backoffMs = (rateLimited ? 1500 : 400) * Math.pow(2, attempt);
+      const baseMs = isOverloadedError(msg) ? 3000 : rateLimited ? 1500 : 400;
+      const backoffMs = baseMs * Math.pow(2, attempt);
       await new Promise((r) => setTimeout(r, backoffMs));
     }
   }
@@ -142,6 +150,8 @@ export interface GeminiTextOptions {
   temperature?: number;
   timeoutMs?: number;
   jsonMode?: boolean;
+  /** Makes the model emit JSON matching this shape (use with generateJson). */
+  responseSchema?: ResponseSchema;
   /** Defaults to GEMINI_MODEL; pass GEMINI_MODEL_LITE for low-stakes calls. */
   model?: string;
 }
@@ -156,12 +166,45 @@ export async function generateText(
 ): Promise<string> {
   const genAI = getClient();
 
+  const primary = opts.model ?? GEMINI_MODEL;
+  const run = (modelName: string) => generateWithModel(genAI, modelName, promptParts, opts);
+
+  try {
+    return await run(primary);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!isOverloadedError(msg)) throw err;
+
+    if (GEMINI_MODEL_FALLBACK !== primary) {
+      console.warn(`[gemini] ${primary} is overloaded, trying ${GEMINI_MODEL_FALLBACK}`);
+      try {
+        return await run(GEMINI_MODEL_FALLBACK);
+      } catch (fallbackErr) {
+        const fallbackMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+        if (!isOverloadedError(fallbackMsg)) throw fallbackErr;
+      }
+    }
+    throw new ApiError("The AI service is busy right now. Please try again in a few minutes.", {
+      status: 503,
+      code: "AI_OVERLOADED",
+      details: { cause: msg },
+    });
+  }
+}
+
+function generateWithModel(
+  genAI: GoogleGenerativeAI,
+  modelName: string,
+  promptParts: (string | Part)[],
+  opts: GeminiTextOptions
+): Promise<string> {
   const model = genAI.getGenerativeModel({
-    model: opts.model ?? GEMINI_MODEL,
+    model: modelName,
     systemInstruction: opts.systemInstruction,
     generationConfig: {
       temperature: opts.temperature ?? 0.3,
       responseMimeType: opts.jsonMode ? "application/json" : "text/plain",
+      responseSchema: opts.responseSchema,
     },
     safetySettings: [
       { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
@@ -174,6 +217,10 @@ export async function generateText(
       model.generateContent(promptParts as (string | Part)[]),
       opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
     );
+    const finishReason = result.response.candidates?.[0]?.finishReason;
+    if (finishReason && finishReason !== "STOP") {
+      console.warn(`[gemini] response ended early: ${finishReason}`);
+    }
     const text = result.response.text();
     if (!text) {
       throw ApiError.upstream("Gemini returned an empty response.");

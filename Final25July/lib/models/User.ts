@@ -11,6 +11,7 @@ export interface UserDoc extends MongooseDocument {
   phone: string | null;
   // [ADMIN-APPROVAL] Remove this field to fully retire the approval-gate feature.
   approved: boolean;
+  lastLoginAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -25,7 +26,10 @@ const UserSchema = new Schema<UserDoc>(
     organization: { type: String, default: null },
     phone: { type: String, default: null },
     // [ADMIN-APPROVAL] Remove this field to fully retire the approval-gate feature.
-    approved: { type: Boolean, default: false, index: true },
+    // `approved: false` now means "account disabled by an admin" — signups
+    // are accepted automatically.
+    approved: { type: Boolean, default: true, index: true },
+    lastLoginAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

@@ -27,8 +27,6 @@ interface NavItem {
   label: string;
   icon: React.ElementType;
   href: string;
-  // [ADMIN-APPROVAL] Remove this field + the "User Approvals" nav item below
-  // to retire the feature.
   adminOnly?: boolean;
 }
 
@@ -69,10 +67,9 @@ const navItems: NavItem[] = [
     icon: ScrollText,
     href: "/summary",
   },
-  // [ADMIN-APPROVAL] Remove this nav item to retire the feature.
   {
     id: "approvals",
-    label: "User Approvals",
+    label: "Admin Only",
     icon: UserCheck,
     href: "/approvals",
     adminOnly: true,

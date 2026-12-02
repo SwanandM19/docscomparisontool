@@ -509,28 +509,56 @@ export function deleteComparison(id: string) {
   );
 }
 
-// [ADMIN-APPROVAL] Delete this block to retire the admin-approval feature.
-export interface PendingUserDto {
+// ── /api/admin/users ──
+export interface AdminUserDto {
   id: string;
   name: string;
   email: string;
-  role: string;
+  role: "admin" | "user";
+  active: boolean;
   createdAt: string;
+  lastLoginAt: string | null;
+  lastActivityAt: string | null;
+  actionCount: number;
+  loginCount: number;
 }
 
-export function getPendingUsers() {
-  return request<{ pending: PendingUserDto[] }>("/api/admin/users");
+export interface AdminUserActivity {
+  breakdown: { action: string; count: number }[];
+  activity: {
+    id: string;
+    action: string;
+    documentName: string;
+    status: "completed" | "warning" | "pending";
+    details: string;
+    createdAt: string;
+  }[];
 }
 
-export function approveUser(id: string) {
-  return request<{ id: string; approved: true }>(`/api/admin/users/${encodeURIComponent(id)}`, {
-    method: "POST",
+export function getAdminUsers() {
+  return request<{ users: AdminUserDto[]; seatLimit: number | null }>("/api/admin/users");
+}
+
+export function getAdminUserActivity(id: string) {
+  return request<AdminUserActivity>(`/api/admin/users/${encodeURIComponent(id)}`);
+}
+
+export function createAdminUser(input: { name: string; email: string; password: string; role: "admin" | "user" }) {
+  return request<{ id: string }>("/api/admin/users", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateAdminUser(
+  id: string,
+  patch: { name?: string; role?: "admin" | "user"; active?: boolean; newPassword?: string }
+) {
+  return request<{ id: string; changed: string[] }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
   });
 }
 
-export function rejectUser(id: string) {
-  return request<{ id: string; rejected: true }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+export function removeAdminUser(id: string) {
+  return request<{ id: string; removed: true }>(`/api/admin/users/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
 }
-// [ADMIN-APPROVAL] End of block.
