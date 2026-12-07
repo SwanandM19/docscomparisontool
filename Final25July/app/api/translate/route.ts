@@ -51,7 +51,7 @@ export const POST = withErrorHandling(async (req: Request) => {
     fileType: toTranslationFileType(body.file.mimeType, body.file.fileName),
   };
 
-  const result = await translateDocument(file, body.direction);
+  const result = await translateDocument(file, body.direction, body.model);
 
   // The translation itself has succeeded by this point — never let a
   // persistence or audit-log hiccup throw away the result the user is
@@ -70,12 +70,15 @@ export const POST = withErrorHandling(async (req: Request) => {
       action: "Document Translated",
       documentName: file.fileName,
       user: session.email,
-      status: result.directionMismatch || result.truncated ? "warning" : "completed",
+      status:
+        result.directionMismatch || result.truncated || result.aiRun?.fallbackRequests
+          ? "warning"
+          : "completed",
       details: `${directionLabel(body.direction)} · confidence ${Math.round(
         result.confidence * 100
       )}%${result.directionMismatch ? ` · detected ${result.detectedLanguage}` : ""}${
         result.truncated ? " · source truncated" : ""
-      }`,
+      }${result.aiRun ? ` · model ${result.aiRun.usedModels.join(", ")}` : ""}`,
       relatedTranslationId: recordId,
     });
   } catch (err) {

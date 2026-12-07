@@ -70,6 +70,20 @@ export interface TranslationSourceFile {
   fileType: TranslationFileType;
 }
 
+/** Which AI models produced a translation, and roughly what it used. */
+export interface TranslationRun {
+  requestedModel: string;
+  /** Every model that answered at least one request. */
+  usedModels: string[];
+  /** Requests answered by a different (fallback) model than the one requested. */
+  fallbackRequests: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  /** At paid-tier list prices; null if a model's price isn't known. */
+  estimatedCostUsd: number | null;
+}
+
 export interface TranslationResult {
   /** Language the model actually detected in the document. */
   detectedLanguage: TranslationLanguage | "other";
@@ -87,6 +101,10 @@ export interface TranslationResult {
   confidence: number;
   /** True when the document was too long and was translated only in part. */
   truncated: boolean;
+  /** Problems found by the automatic checks. Absent on older saved records. */
+  warnings?: string[];
+  /** Absent on older saved records. */
+  aiRun?: TranslationRun;
 }
 
 export interface TranslationRecord {

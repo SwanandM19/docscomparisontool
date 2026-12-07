@@ -2,6 +2,7 @@ import mammoth from "mammoth";
 import type { Part } from "@google/generative-ai";
 import { fileUrlToInlinePart } from "@/lib/ai/gemini";
 import { ApiError } from "@/lib/api-utils/errors";
+import { wordToTextWithTables } from "@/lib/ai/word-text";
 
 /**
  * The minimum shape needed to turn an uploaded file into a Gemini prompt
@@ -68,7 +69,10 @@ export async function buildFilePart(file: PromptFile): Promise<Part> {
  * `MAX_TEXT_PART_CHARS`. Exported separately so callers that need to know
  * whether truncation happened (e.g. translation) can check the length.
  */
-export async function extractFileText(file: PromptFile): Promise<string> {
+export async function extractFileText(
+  file: PromptFile,
+  options: { keepTables?: boolean } = {}
+): Promise<string> {
   const res = await fetch(file.fileUrl);
   if (!res.ok) {
     throw ApiError.upstream(
@@ -79,7 +83,9 @@ export async function extractFileText(file: PromptFile): Promise<string> {
 
   let text: string;
   if (file.fileType === "word") {
-    text = (await mammoth.extractRawText({ buffer })).value;
+    text = options.keepTables
+      ? await wordToTextWithTables(buffer)
+      : (await mammoth.extractRawText({ buffer })).value;
   } else if (file.fileType === "rtf") {
     text = rtfToPlainText(buffer.toString("utf-8"));
   } else {

@@ -35,6 +35,19 @@ const ALL_DIRECTIONS = LANGUAGE_CODES.flatMap((source) =>
   LANGUAGE_CODES.filter((target) => target !== source).map((target) => `${source}-${target}`)
 );
 
+const RunSchema = new Schema(
+  {
+    requestedModel: { type: String, required: true },
+    usedModels: { type: [String], default: [] },
+    fallbackRequests: { type: Number, default: 0 },
+    requests: { type: Number, default: 0 },
+    inputTokens: { type: Number, default: 0 },
+    outputTokens: { type: Number, default: 0 },
+    estimatedCostUsd: { type: Number, default: null },
+  },
+  { _id: false }
+);
+
 const ResultSchema = new Schema(
   {
     detectedLanguage: { type: String, enum: [...LANGUAGE_CODES, "other"], required: true },
@@ -43,6 +56,8 @@ const ResultSchema = new Schema(
     translatedText: { type: String, required: true },
     confidence: { type: Number, default: 0 },
     truncated: { type: Boolean, default: false },
+    warnings: { type: [String], default: [] },
+    aiRun: { type: RunSchema, required: false },
   },
   { _id: false }
 );

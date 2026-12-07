@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isTranslationDirection, type TranslationDirection } from "@/types/translation";
+import { isOfferedModel } from "@/lib/translation/models";
 
 /** Any "source-target" pair from the supported language set, source !== target. */
 const translationDirectionSchema = z
@@ -135,6 +136,8 @@ export const documentFillPdfSchema = z.object({
 
 export const translateRequestSchema = z.object({
   direction: translationDirectionSchema,
+  /** Omit to use the server's default translation model. */
+  model: z.string().refine(isOfferedModel, { message: "Unsupported translation model." }).optional(),
   file: z.object({
     fileUrl: z.string().url(),
     fileName: z.string().min(1),
@@ -149,6 +152,8 @@ export const translationPdfSchema = z.object({
   sourceText: z.string().max(200_000).default(""),
   translatedText: z.string().min(1).max(200_000),
   confidence: z.number().min(0).max(1).default(0),
+  /** Model used and any warnings, printed on the PDF. */
+  notes: z.array(z.string().max(2_000)).max(30).default([]),
 });
 
 export const invoicePartySchema = z.object({

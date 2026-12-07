@@ -28,9 +28,11 @@ import {
 import { cn } from "@/lib/utils";
 import { buildRtfDocument, downloadRtf, type RtfBlock } from "@/lib/rtf";
 import { uploadFiles } from "@/lib/uploadthing/react";
+import { TranslationText } from "@/components/dashboard/translation-text";
 import {
   translateDocumentFile,
   getTranslation,
+  getTranslationDefaults,
   renderTranslationPdf,
   ApiClientError,
   type TranslateResponse,
@@ -44,6 +46,20 @@ import {
   type TranslationDirection,
   type TranslationLanguage,
 } from "@/types/translation";
+import {
+  TRANSLATION_MODELS,
+  estimatePerPageUsd,
+  formatUsd,
+  isLiteModel,
+  isOfferedModel,
+  modelLabel,
+} from "@/lib/translation/models";
+import {
+  DEVANAGARI_IN_CODES_DEFAULT,
+  DEVANAGARI_NUMERALS_DEFAULT,
+  offersDevanagariNumerals,
+  toDevanagariNumerals,
+} from "@/lib/translation/numerals";
 
 const ACCEPT = ".pdf,.jpg,.jpeg,.png,.webp,.docx,.doc,.rtf,.txt,.csv,.xlsx,.xls";
 const MAX_FILE_SIZE_BYTES = 16 * 1024 * 1024;
@@ -51,6 +67,23 @@ const MAX_FILE_SIZE_BYTES = 16 * 1024 * 1024;
 function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function modelOptionText(id: string, defaultModel: string): string {
+  const perPage = estimatePerPageUsd(id);
+  const price = perPage === null ? "price not listed" : `about ${formatUsd(perPage)} per page`;
+  const tier = isLiteModel(id) ? " · weaker" : "";
+  return `${modelLabel(id)} · ${price}${tier}${id === defaultModel ? " (default)" : ""}`;
+}
+
+/** One line saying which model did the work and roughly what it cost. */
+function runSummary(run: NonNullable<TranslateResponse["result"]["aiRun"]>): string {
+  const used = run.usedModels.map(modelLabel).join(" + ");
+  const cost =
+    run.estimatedCostUsd === null
+      ? ""
+      : ` · about ${formatUsd(run.estimatedCostUsd)} at paid-tier prices`;
+  return `Model: ${used} · ${run.requests} AI request${run.requests === 1 ? "" : "s"}${cost}`;
 }
 
 /** Small copy-to-clipboard button that confirms inline for a moment. */
@@ -91,6 +124,28 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
   const [isDragOver, setIsDragOver] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
+  const [defaultModel, setDefaultModel] = useState("");
+  const [chosenModel, setChosenModel] = useState<string | null>(null);
+  const [devanagariNumerals, setDevanagariNumerals] = useState(DEVANAGARI_NUMERALS_DEFAULT);
+  const [devanagariInCodes, setDevanagariInCodes] = useState(DEVANAGARI_IN_CODES_DEFAULT);
+  const model = chosenModel ?? defaultModel;
+  const modelIds = TRANSLATION_MODELS.map((m) => m.id);
+  if (defaultModel && !isOfferedModel(defaultModel)) modelIds.unshift(defaultModel);
+
+  const offersNumerals = !!result && offersDevanagariNumerals(directionTarget(result.direction));
+  const shownTranslation = !result
+    ? ""
+    : offersNumerals && devanagariNumerals
+      ? toDevanagariNumerals(result.result.translatedText, devanagariInCodes)
+      : result.result.translatedText;
+
+  useEffect(() => {
+    getTranslationDefaults()
+      .then((data) => setDefaultModel(data.defaultModel))
+      // Without it the server still applies its default model.
+      .catch((err) => console.warn("[translation] could not load the default model:", err));
+  }, []);
+
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -182,6 +237,7 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
       );
       const data = await translateDocumentFile({
         direction,
+        model: isOfferedModel(model) ? model : undefined,
         file: {
           fileUrl: serverData.fileUrl,
           fileName: serverData.fileName,
@@ -245,8 +301,17 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
         fileName: result.file.fileName,
         direction: result.direction,
         sourceText: result.result.sourceText,
-        translatedText: result.result.translatedText,
+        translatedText: shownTranslation,
         confidence: result.result.confidence,
+        notes: [
+          result.result.directionMismatch
+            ? "Warning: the document did not appear to be in the chosen source language."
+            : "",
+          result.result.truncated ? "Warning: only the first portion of the document was translated." : "",
+          ...(result.result.warnings ?? []).map((w) => `Warning: ${w}`),
+        ]
+          .filter(Boolean)
+          .map((note) => note.slice(0, 2_000)),
       });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -271,7 +336,7 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
   const handleDownload = () => {
     if (!result) return;
     const header = `${result.file.fileName}\n${directionLabel(result.direction)}\n${"—".repeat(40)}\n\n`;
-    const blob = new Blob([header + result.result.translatedText], {
+    const blob = new Blob([header + shownTranslation], {
       type: "text/plain;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
@@ -326,8 +391,43 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
             <p className="text-xs text-muted-foreground">
               Translation confidence {Math.round(translation.confidence * 100)}%
             </p>
+            {translation.aiRun && (
+              <p className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap mt-1">
+                {runSummary(translation.aiRun)}
+                {translation.aiRun.usedModels.some(isLiteModel) && (
+                  <Badge className="bg-warning/10 text-warning border-warning/30 text-[10px] font-semibold">
+                    Weaker model used
+                  </Badge>
+                )}
+              </p>
+            )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {offersNumerals && (
+              <label
+                className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  checked={devanagariNumerals}
+                  onChange={(e) => setDevanagariNumerals(e.target.checked)}
+                />
+                Devanagari numerals (१२३)
+              </label>
+            )}
+            {offersNumerals && devanagariNumerals && (
+              <label
+                className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer"
+                title="Converts the digits in numbers such as 720/A1; English letters stay. Untick to keep these exactly as in the original."
+              >
+                <input
+                  type="checkbox"
+                  checked={devanagariInCodes}
+                  onChange={(e) => setDevanagariInCodes(e.target.checked)}
+                />
+                Also in survey and reference numbers
+              </label>
+            )}
             <Button variant="outline" size="sm" onClick={reset} className="gap-1.5 text-xs">
               <RefreshCcw className="w-3.5 h-3.5" />
               New translation
@@ -336,7 +436,7 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
               <Download className="w-3.5 h-3.5" />
               .txt
             </Button>
-            {/* <Button
+            <Button
               size="sm"
               onClick={handleDownloadPdf}
               disabled={pdfBusy}
@@ -348,7 +448,7 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
                 <Download className="w-3.5 h-3.5" />
               )}
               Download .pdf
-            </Button> */}
+            </Button>
           </div>
         </div>
 
@@ -385,6 +485,16 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
           </div>
         )}
 
+        {translation.warnings?.map((warning) => (
+          <div
+            key={warning}
+            className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2.5"
+          >
+            <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+            <p className="text-xs text-muted-foreground leading-relaxed">{warning}</p>
+          </div>
+        ))}
+
         {/* Side-by-side */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <Card className="border-border/80 shadow-sm">
@@ -395,9 +505,10 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
               <CopyButton text={translation.sourceText} label="Copy" />
             </CardHeader>
             <CardContent className="p-5">
-              <pre className="text-xs leading-relaxed whitespace-pre-wrap break-words font-sans text-muted-foreground max-h-[560px] overflow-y-auto">
-                {translation.sourceText || "No source text was transcribed."}
-              </pre>
+              <TranslationText
+                text={translation.sourceText || "No source text was transcribed."}
+                className="text-muted-foreground max-h-[560px] overflow-y-auto"
+              />
             </CardContent>
           </Card>
 
@@ -406,20 +517,21 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
               <CardTitle className="text-xs font-semibold uppercase tracking-wider text-brand">
                 Translation · {targetLabel}
               </CardTitle>
-              <CopyButton text={translation.translatedText} label="Copy" />
+              <CopyButton text={shownTranslation} label="Copy" />
             </CardHeader>
             <CardContent className="p-5">
-              <pre className="text-xs leading-relaxed whitespace-pre-wrap break-words font-sans text-foreground max-h-[560px] overflow-y-auto">
-                {translation.translatedText}
-              </pre>
+              <TranslationText
+                text={shownTranslation}
+                className="text-foreground max-h-[560px] overflow-y-auto"
+              />
             </CardContent>
           </Card>
         </div>
 
         <p className="text-[11px] text-muted-foreground/60 text-center">
-          Download as .pdf for a finished, shareable copy, or .rtf to open in Word / LibreOffice
-          with the original and the translation stacked for side-by-side review. Machine
-          translation. Have a fluent speaker check anything legally or financially binding.
+          The .pdf holds the original and the translation. To copy text, use the Copy button or the
+          .txt file, as text copied out of a PDF can lose letters. Machine translation: have a fluent
+          speaker check anything legally or financially binding.
         </p>
       </div>
     );
@@ -437,9 +549,9 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
           </Badge>
         </div>
         <p className="text-muted-foreground max-w-xl mx-auto text-sm">
-          Upload a PDF, Word, or RTF document and get a word-for-word translation into the
-          language you pick below. The layout is kept intact, and numbers, dates, GSTINs, and
-          invoice references are left exactly as they are.
+          Upload a PDF, Word, or RTF document and get a complete translation into the language you
+          pick below. Numbers are compared with the original, and problems the checks find are
+          flagged for you to verify.
         </p>
       </div>
 
@@ -498,6 +610,37 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
                 </SelectContent>
               </Select>
             </div>
+          </div>
+
+          <div className="mt-4 space-y-1.5">
+            <label className="text-[11px] font-semibold text-muted-foreground">AI model</label>
+            <Select value={model} onValueChange={(val) => val && setChosenModel(val)}>
+              <SelectTrigger className="w-full h-10 text-sm bg-secondary/50 border-border">
+                <SelectValue placeholder="Server default model">
+                  {(val: unknown) =>
+                    val ? modelOptionText(val as string, defaultModel) : "Server default model"
+                  }
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent align="start" sideOffset={6}>
+                {modelIds.map((id) => (
+                  <SelectItem key={id} value={id}>
+                    {modelOptionText(id, defaultModel)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-[11px] text-muted-foreground/70 leading-relaxed">
+              Rough cost of a typed page of about 3,000 characters at Google&apos;s paid-tier
+              prices. Scans, dense pages and retries cost more. The actual estimate is shown with
+              each result.
+            </p>
+            {model && isLiteModel(model) && (
+              <p className="text-[11px] text-warning leading-relaxed">
+                Lite models are cheaper but weaker, and can leave out text. Avoid them for important
+                documents.
+              </p>
+            )}
           </div>
         </CardContent>
       </Card>

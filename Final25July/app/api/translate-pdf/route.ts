@@ -29,6 +29,7 @@ export const POST = withErrorHandling(async (req: Request) => {
     sourceText: body.sourceText,
     translatedText: body.translatedText,
     confidence: body.confidence,
+    notes: body.notes,
   });
 
   const safeName =

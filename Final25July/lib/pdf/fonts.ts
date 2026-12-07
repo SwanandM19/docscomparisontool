@@ -9,7 +9,31 @@ import type { TranslationLanguage } from "@/types/translation";
  */
 export const PDF_FONT_FAMILY = "NotoDeva";
 
+/**
+ * English/Latin text for the translation PDF. The Indic fonts have digits and
+ * punctuation but no English letters, so a word like "sq." was drawn in two
+ * fonts and could break in the middle. Used as the first choice, with the
+ * script's own font behind it.
+ */
+export const PDF_LATIN_FONT_FAMILY = "NotoLatin";
+
 let registered = false;
+let latinRegistered = false;
+
+export function registerLatinFont(): string {
+  if (!latinRegistered) {
+    const base = "https://cdn.jsdelivr.net/gh/googlefonts/noto-fonts@main/hinted/ttf/NotoSans/NotoSans-";
+    Font.register({
+      family: PDF_LATIN_FONT_FAMILY,
+      fonts: [
+        { src: `${base}Regular.ttf`, fontWeight: 400 },
+        { src: `${base}Bold.ttf`, fontWeight: 700 },
+      ],
+    });
+    latinRegistered = true;
+  }
+  return PDF_LATIN_FONT_FAMILY;
+}
 
 /**
  * Registers the Devanagari-capable fonts with @react-pdf. Safe to call many
@@ -31,8 +55,17 @@ export function registerDevanagariFonts(): void {
       },
     ],
   });
-  // Don't hyphenate — it mangles Devanagari and long reference codes.
-  Font.registerHyphenationCallback((word) => [word]);
+  // Don't hyphenate — it mangles Devanagari and long reference codes. Japanese
+  // and Chinese have no spaces, so lines may break between any two characters;
+  // the empty entries stop a hyphen being added there.
+  // Codes such as 720/A1 may wrap after a "/", which adds nothing to them.
+  // Dates and amounts are never split.
+  Font.registerHyphenationCallback((word) => {
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(word)) {
+      return Array.from(word).flatMap((char) => [char, ""]);
+    }
+    return word.includes("/") ? word.split(/(?<=\/)/).flatMap((part) => [part, ""]).slice(0, -1) : [word];
+  });
   registered = true;
 }
 
@@ -59,7 +92,14 @@ const SCRIPT_FONTS: Record<
   ta: { family: "NotoTamil", folder: "NotoSansTamil", file: "NotoSansTamil" },
   te: { family: "NotoTelugu", folder: "NotoSansTelugu", file: "NotoSansTelugu" },
   kn: { family: "NotoKannada", folder: "NotoSansKannada", file: "NotoSansKannada" },
-  ml: { family: "NotoMalayalam", folder: "NotoSansMalayalam", file: "NotoSansMalayalam" },
+  // jsDelivr refuses the bold Malayalam file (403), so both come from GitHub.
+  ml: {
+    family: "NotoMalayalam",
+    src: {
+      regular: "https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansMalayalam/NotoSansMalayalam-Regular.ttf",
+      bold: "https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansMalayalam/NotoSansMalayalam-Bold.ttf",
+    },
+  },
   pa: { family: "NotoGurmukhi", folder: "NotoSansGurmukhi", file: "NotoSansGurmukhi" },
   ja: {
     family: "NotoCJKjp",

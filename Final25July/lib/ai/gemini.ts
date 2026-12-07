@@ -1,7 +1,7 @@
 import { GoogleGenerativeAI, type Part, HarmCategory, HarmBlockThreshold, type ResponseSchema } from "@google/generative-ai";
 import { ApiError } from "@/lib/api-utils/errors";
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 /**
  * Cheaper model for low-stakes, non-extraction calls (chatbots,
  * already-computed-data summaries) — see costing.md §8. Callers opt in via
@@ -145,7 +145,17 @@ async function withRetries<T>(fn: () => Promise<T>, retries = MAX_RETRIES): Prom
   );
 }
 
+export interface GeminiUsage {
+  /** The model that actually answered, which may be the fallback. */
+  model: string;
+  inputTokens: number;
+  /** Includes the model's "thinking" tokens, which are billed as output. */
+  outputTokens: number;
+}
+
 export interface GeminiTextOptions {
+  /** Called for every reply received. */
+  onResponse?: (usage: GeminiUsage) => void;
   systemInstruction?: string;
   temperature?: number;
   timeoutMs?: number;
@@ -217,6 +227,13 @@ function generateWithModel(
       model.generateContent(promptParts as (string | Part)[]),
       opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
     );
+    const usage = result.response.usageMetadata;
+    const inputTokens = usage?.promptTokenCount ?? 0;
+    opts.onResponse?.({
+      model: modelName,
+      inputTokens,
+      outputTokens: Math.max((usage?.totalTokenCount ?? 0) - inputTokens, 0),
+    });
     const finishReason = result.response.candidates?.[0]?.finishReason;
     if (finishReason && finishReason !== "STOP") {
       console.warn(`[gemini] response ended early: ${finishReason}`);
