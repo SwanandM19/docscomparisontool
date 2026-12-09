@@ -145,7 +145,7 @@ export default function LandingPage() {
 
             {/* Premium Header */}
             <h1 className="text-4xl sm:text-5xl lg:text-[52px] font-black tracking-tight text-slate-900 leading-[1.1] max-w-xl">
-              Automate Audits with{" "}
+              Automate Sudits with{" "}
               <span className="bg-gradient-to-r from-indigo-600 via-violet-600 to-amber-500 bg-clip-text text-transparent">
                 Grounded AI
               </span>
