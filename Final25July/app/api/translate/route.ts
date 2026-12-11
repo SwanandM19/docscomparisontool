@@ -15,6 +15,9 @@ import {
 
 const MAX_FILE_SIZE_BYTES = 16 * 1024 * 1024;
 
+// A translation makes several AI calls in a row; allow it up to 5 minutes.
+export const maxDuration = 300;
+
 /** Maps the procurement file-type helper onto the translation section's set. */
 function toTranslationFileType(mimeType: string, fileName: string): TranslationFileType {
   const lower = fileName.toLowerCase();
