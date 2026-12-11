@@ -32,7 +32,6 @@ import { TranslationText } from "@/components/dashboard/translation-text";
 import {
   translateDocumentFile,
   getTranslation,
-  getTranslationDefaults,
   renderTranslationPdf,
   ApiClientError,
   type TranslateResponse,
@@ -47,14 +46,6 @@ import {
   type TranslationLanguage,
 } from "@/types/translation";
 import {
-  TRANSLATION_MODELS,
-  estimatePerPageUsd,
-  formatUsd,
-  isLiteModel,
-  isOfferedModel,
-  modelLabel,
-} from "@/lib/translation/models";
-import {
   DEVANAGARI_IN_CODES_DEFAULT,
   DEVANAGARI_NUMERALS_DEFAULT,
   offersDevanagariNumerals,
@@ -67,23 +58,6 @@ const MAX_FILE_SIZE_BYTES = 16 * 1024 * 1024;
 function formatSize(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function modelOptionText(id: string, defaultModel: string): string {
-  const perPage = estimatePerPageUsd(id);
-  const price = perPage === null ? "price not listed" : `about ${formatUsd(perPage)} per page`;
-  const tier = isLiteModel(id) ? " · weaker" : "";
-  return `${modelLabel(id)} · ${price}${tier}${id === defaultModel ? " (default)" : ""}`;
-}
-
-/** One line saying which model did the work and roughly what it cost. */
-function runSummary(run: NonNullable<TranslateResponse["result"]["aiRun"]>): string {
-  const used = run.usedModels.map(modelLabel).join(" + ");
-  const cost =
-    run.estimatedCostUsd === null
-      ? ""
-      : ` · about ${formatUsd(run.estimatedCostUsd)} at paid-tier prices`;
-  return `Model: ${used} · ${run.requests} AI request${run.requests === 1 ? "" : "s"}${cost}`;
 }
 
 /** Small copy-to-clipboard button that confirms inline for a moment. */
@@ -124,27 +98,14 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
   const [isDragOver, setIsDragOver] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
-  const [defaultModel, setDefaultModel] = useState("");
-  const [chosenModel, setChosenModel] = useState<string | null>(null);
   const [devanagariNumerals, setDevanagariNumerals] = useState(DEVANAGARI_NUMERALS_DEFAULT);
   const [devanagariInCodes, setDevanagariInCodes] = useState(DEVANAGARI_IN_CODES_DEFAULT);
-  const model = chosenModel ?? defaultModel;
-  const modelIds = TRANSLATION_MODELS.map((m) => m.id);
-  if (defaultModel && !isOfferedModel(defaultModel)) modelIds.unshift(defaultModel);
-
   const offersNumerals = !!result && offersDevanagariNumerals(directionTarget(result.direction));
   const shownTranslation = !result
     ? ""
     : offersNumerals && devanagariNumerals
       ? toDevanagariNumerals(result.result.translatedText, devanagariInCodes)
       : result.result.translatedText;
-
-  useEffect(() => {
-    getTranslationDefaults()
-      .then((data) => setDefaultModel(data.defaultModel))
-      // Without it the server still applies its default model.
-      .catch((err) => console.warn("[translation] could not load the default model:", err));
-  }, []);
 
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -237,7 +198,6 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
       );
       const data = await translateDocumentFile({
         direction,
-        model: isOfferedModel(model) ? model : undefined,
         file: {
           fileUrl: serverData.fileUrl,
           fileName: serverData.fileName,
@@ -391,16 +351,6 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
             <p className="text-xs text-muted-foreground">
               Translation confidence {Math.round(translation.confidence * 100)}%
             </p>
-            {translation.aiRun && (
-              <p className="text-xs text-muted-foreground flex items-center gap-2 flex-wrap mt-1">
-                {runSummary(translation.aiRun)}
-                {translation.aiRun.usedModels.some(isLiteModel) && (
-                  <Badge className="bg-warning/10 text-warning border-warning/30 text-[10px] font-semibold">
-                    Weaker model used
-                  </Badge>
-                )}
-              </p>
-            )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             {offersNumerals && (
@@ -529,7 +479,7 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
         </div>
 
         <p className="text-[11px] text-muted-foreground/60 text-center">
-          The .pdf holds the original and the translation. To copy text, use the Copy button or the
+          The .pdf holds the translation only. To copy text, use the Copy button or the
           .txt file, as text copied out of a PDF can lose letters. Machine translation: have a fluent
           speaker check anything legally or financially binding.
         </p>
@@ -610,37 +560,6 @@ export default function DocumentTranslation({ initialTranslationId }: DocumentTr
                 </SelectContent>
               </Select>
             </div>
-          </div>
-
-          <div className="mt-4 space-y-1.5">
-            <label className="text-[11px] font-semibold text-muted-foreground">AI model</label>
-            <Select value={model} onValueChange={(val) => val && setChosenModel(val)}>
-              <SelectTrigger className="w-full h-10 text-sm bg-secondary/50 border-border">
-                <SelectValue placeholder="Server default model">
-                  {(val: unknown) =>
-                    val ? modelOptionText(val as string, defaultModel) : "Server default model"
-                  }
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent align="start" sideOffset={6}>
-                {modelIds.map((id) => (
-                  <SelectItem key={id} value={id}>
-                    {modelOptionText(id, defaultModel)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-[11px] text-muted-foreground/70 leading-relaxed">
-              Rough cost of a typed page of about 3,000 characters at Google&apos;s paid-tier
-              prices. Scans, dense pages and retries cost more. The actual estimate is shown with
-              each result.
-            </p>
-            {model && isLiteModel(model) && (
-              <p className="text-[11px] text-warning leading-relaxed">
-                Lite models are cheaper but weaker, and can leave out text. Avoid them for important
-                documents.
-              </p>
-            )}
           </div>
         </CardContent>
       </Card>

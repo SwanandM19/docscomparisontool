@@ -164,6 +164,8 @@ export interface GeminiTextOptions {
   responseSchema?: ResponseSchema;
   /** Defaults to GEMINI_MODEL; pass GEMINI_MODEL_LITE for low-stakes calls. */
   model?: string;
+  /** Used instead of GEMINI_MODEL_FALLBACK when `model` is overloaded. */
+  fallbackModel?: string;
 }
 
 /**
@@ -185,10 +187,11 @@ export async function generateText(
     const msg = err instanceof Error ? err.message : String(err);
     if (!isOverloadedError(msg)) throw err;
 
-    if (GEMINI_MODEL_FALLBACK !== primary) {
-      console.warn(`[gemini] ${primary} is overloaded, trying ${GEMINI_MODEL_FALLBACK}`);
+    const fallback = opts.fallbackModel ?? GEMINI_MODEL_FALLBACK;
+    if (fallback !== primary) {
+      console.warn(`[gemini] ${primary} is overloaded, trying ${fallback}`);
       try {
-        return await run(GEMINI_MODEL_FALLBACK);
+        return await run(fallback);
       } catch (fallbackErr) {
         const fallbackMsg = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
         if (!isOverloadedError(fallbackMsg)) throw fallbackErr;

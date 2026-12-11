@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SchemaType, type Part, type ResponseSchema } from "@google/generative-ai";
-import { generateJson, GEMINI_MODEL, type GeminiUsage } from "@/lib/ai/gemini";
+import { generateJson, type GeminiUsage } from "@/lib/ai/gemini";
+import { needsStrongModel } from "@/lib/translation/choose-model";
 import { buildFilePart, extractFileText, MAX_TEXT_PART_CHARS } from "@/lib/ai/file-parts";
 import { ApiError } from "@/lib/api-utils/errors";
 import {
@@ -14,7 +15,7 @@ import {
   normalizeDigits,
   splitIntoPieces,
 } from "@/lib/translation/checks";
-import { estimateCostUsd, isLiteModel, modelLabel } from "@/lib/translation/models";
+import { estimateCostUsd } from "@/lib/translation/models";
 import {
   LANGUAGE_LABELS,
   LANGUAGE_CODES,
@@ -86,18 +87,20 @@ const translationGeminiSchema = objectSchema({
 
 const reviewGeminiSchema = objectSchema({ correctedTranslation: SchemaType.STRING });
 
-/**
- * Model used when the user doesn't pick one. GEMINI_MODEL_TRANSLATION sets it
- * for translation only; unset means the app-wide GEMINI_MODEL.
+/*
+ * The app picks the model itself. Scans, and documents where a mistake matters
+ * most (see needsStrongModel), use the strong one. Short plain documents try the
+ * light one, and any part that fails the automatic checks is redone.
  */
-export const DEFAULT_TRANSLATION_MODEL = process.env.GEMINI_MODEL_TRANSLATION || GEMINI_MODEL;
+const LIGHT_MODEL = process.env.GEMINI_MODEL_TRANSLATION || "gemini-3.5-flash-lite";
+const STRONG_MODEL = process.env.GEMINI_MODEL_TRANSLATION_STRONG || "gemini-3.6-flash";
 
 type Stage = "reading the file" | "translation" | "accuracy check";
 
 /** The model chosen for one translation, and a log of what actually answered. */
 interface AiSession {
   model: string;
-  replies: (GeminiUsage & { stage: Stage })[];
+  replies: (GeminiUsage & { stage: Stage; intended: string })[];
 }
 
 const MAX_ATTEMPTS = 3;
@@ -222,14 +225,24 @@ interface RequestOptions<T> {
 }
 
 async function requestOnce<T>(opts: RequestOptions<T>, temperature: number): Promise<T> {
-  try {
-    const raw = await generateJson<unknown>(opts.parts, {
+  const intended = opts.ai.model;
+  const ask = (model: string) =>
+    generateJson<unknown>(opts.parts, {
       systemInstruction: opts.instruction,
-      model: opts.ai.model,
-      onResponse: (usage) => opts.ai.replies.push({ ...usage, stage: opts.stage }),
+      model,
+      fallbackModel: model === STRONG_MODEL ? LIGHT_MODEL : STRONG_MODEL,
+      onResponse: (usage) => opts.ai.replies.push({ ...usage, stage: opts.stage, intended }),
       temperature,
       responseSchema: opts.geminiSchema,
       timeoutMs: CHUNK_TIMEOUT_MS,
+    });
+
+  try {
+    const raw = await ask(intended).catch((err) => {
+      // The strong model has a smaller usage limit; don't fail the whole job on it.
+      const outOfQuota = err instanceof ApiError && err.code === "AI_QUOTA_EXCEEDED";
+      if (!outOfQuota || intended !== STRONG_MODEL) throw err;
+      return ask(LIGHT_MODEL);
     });
     return opts.schema.parse(raw);
   } catch (err) {
@@ -402,6 +415,35 @@ ${LANGUAGE_LABELS[target]}. "translatedText" must be written in ${LANGUAGE_LABEL
   return best!.result;
 }
 
+/** A translated piece, with the session whose model produced it. */
+type Draft = Translation & { ai: AiSession };
+
+/**
+ * Translates a piece with the document's model. If that is the light model and
+ * the result fails the automatic checks, the strong model has a go, and the
+ * better of the two is kept.
+ */
+async function translateWithEscalation(
+  ai: AiSession,
+  text: string,
+  direction: TranslationDirection,
+  reference: string
+): Promise<Draft> {
+  const target = directionTarget(direction);
+  const draft = await translatePiece(ai, text, direction, reference);
+  const score = defectScore(text, draft.translatedText, target);
+  if (ai.model === STRONG_MODEL || score === 0) return { ...draft, ai };
+
+  const strong: AiSession = { model: STRONG_MODEL, replies: ai.replies };
+  try {
+    const redone = await translatePiece(strong, text, direction, reference);
+    if (defectScore(text, redone.translatedText, target) < score) return { ...redone, ai: strong };
+  } catch (err) {
+    console.warn("[translation] could not redo a part with the strong model:", err);
+  }
+  return { ...draft, ai };
+}
+
 const REVIEW_ATTEMPTS = 2;
 
 /**
@@ -471,7 +513,7 @@ function summariseRun(ai: AiSession): TranslationRun {
   return {
     requestedModel: ai.model,
     usedModels: [...new Set(ai.replies.map((r) => r.model))],
-    fallbackRequests: ai.replies.filter((r) => r.model !== ai.model).length,
+    fallbackRequests: ai.replies.filter((r) => r.model !== r.intended).length,
     requests: ai.replies.length,
     inputTokens: total(ai.replies.map((r) => r.inputTokens)),
     outputTokens: total(ai.replies.map((r) => r.outputTokens)),
@@ -479,26 +521,18 @@ function summariseRun(ai: AiSession): TranslationRun {
   };
 }
 
-/** Tells the user when a weaker model than expected did any of the work. */
-function modelWarnings(ai: AiSession): string[] {
-  const fallbacks = ai.replies.filter((r) => r.model !== ai.model);
-  const warnings: string[] = [];
-  if (fallbacks.length) {
-    const models = [...new Set(fallbacks.map((r) => r.model))];
-    const stages = [...new Set(fallbacks.map((r) => r.stage))].join(", ");
-    const weaker = models.some(isLiteModel) ? "WEAKER backup" : "backup";
-    warnings.push(
-      `${modelLabel(ai.model)} was busy, so a ${weaker} model (${models.map(modelLabel).join(", ")}) ` +
-        `answered ${fallbacks.length} of ${ai.replies.length} AI requests (${stages}). ` +
-        "Check this result carefully, or translate again later."
-    );
-  }
-  if (isLiteModel(ai.model)) {
-    warnings.push(
-      `Translated with ${modelLabel(ai.model)}, a lighter and weaker model. For important documents, choose a stronger one.`
-    );
-  }
-  return warnings;
+/**
+ * Tells the user, without naming models, when work that needed the strong model
+ * had to be done by a weaker one.
+ */
+function accuracyWarnings(ai: AiSession): string[] {
+  const downgraded = ai.replies.some((r) => r.intended === STRONG_MODEL && r.model !== STRONG_MODEL);
+  return downgraded
+    ? [
+        "The higher-accuracy AI service was unavailable for part of this document. " +
+          "Check this result carefully, or translate again later.",
+      ]
+    : [];
 }
 
 /**
@@ -509,10 +543,11 @@ function modelWarnings(ai: AiSession): string[] {
  */
 export async function translateDocument(
   file: TranslationSourceFile,
-  direction: TranslationDirection,
-  model: string = DEFAULT_TRANSLATION_MODEL
+  direction: TranslationDirection
 ): Promise<TranslationResult> {
-  const ai: AiSession = { model, replies: [] };
+  // Reading a PDF or image uses the strong model: its content isn't known yet,
+  // and anything misread here can't be recovered later.
+  const ai: AiSession = { model: STRONG_MODEL, replies: [] };
   let sourceText: string;
   let truncated = false;
   let transcriptions: Transcription[] = [];
@@ -540,9 +575,11 @@ export async function translateDocument(
     throw ApiError.upstream("No text could be read from this document.");
   }
 
+  ai.model = needsStrongModel(sourceText) ? STRONG_MODEL : LIGHT_MODEL;
+
   // The first piece goes alone, so the rest can follow its wording of names
   // and terms.
-  const first = await translatePiece(ai, pieces[0].text, direction, "");
+  const first = await translateWithEscalation(ai, pieces[0].text, direction, "");
   const reference = `
 For consistency, translate names and terms the same way as in this earlier part of the same document.
 Do not repeat it in your answer.
@@ -555,12 +592,12 @@ ${first.translatedText.slice(0, REFERENCE_CHARS)}
 `;
   const drafts = [
     first,
-    ...(await mapLimited(pieces.slice(1), (p) => translatePiece(ai, p.text, direction, reference))),
+    ...(await mapLimited(pieces.slice(1), (p) => translateWithEscalation(ai, p.text, direction, reference))),
   ];
 
   const checked = await mapLimited(
-    pieces.map((piece, i) => ({ source: piece.text, draft: drafts[i].translatedText })),
-    ({ source, draft }) => reviewPiece(ai, source, draft, direction)
+    pieces.map((piece, i) => ({ source: piece.text, draft: drafts[i] })),
+    ({ source, draft }) => reviewPiece(draft.ai, source, draft.translatedText, direction)
   );
 
   const joined = checked
@@ -576,7 +613,7 @@ ${first.translatedText.slice(0, REFERENCE_CHARS)}
     translatedText = translatedText.replace(/।/g, ".");
   }
 
-  const warnings = modelWarnings(ai);
+  const warnings = accuracyWarnings(ai);
   const { missing, added } = compareNumbers(sourceText, translatedText);
   if (missing.length) {
     warnings.push(`Numbers in the source but not in the translation: ${listNumbers(missing)}. Please check these.`);

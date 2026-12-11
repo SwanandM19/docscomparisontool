@@ -297,13 +297,8 @@ export interface TranslateResponse {
   result: TranslationResult;
 }
 
-export function getTranslationDefaults() {
-  return request<{ defaultModel: string }>("/api/translate/models");
-}
-
 export function translateDocumentFile(payload: {
   direction: TranslationDirection;
-  model?: string;
   file: { fileUrl: string; fileName: string; fileSize: number; mimeType: string };
 }) {
   return request<TranslateResponse>("/api/translate", {

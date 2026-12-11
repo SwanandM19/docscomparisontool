@@ -51,7 +51,7 @@ export const POST = withErrorHandling(async (req: Request) => {
     fileType: toTranslationFileType(body.file.mimeType, body.file.fileName),
   };
 
-  const result = await translateDocument(file, body.direction, body.model);
+  const result = await translateDocument(file, body.direction);
 
   // The translation itself has succeeded by this point — never let a
   // persistence or audit-log hiccup throw away the result the user is
